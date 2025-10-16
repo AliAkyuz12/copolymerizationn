@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Copolymer Analysis Tool + Runge-Kutta + Fineman-Ross + Kelen-Tüdös</title>
+    <script src="https://cdn.plot.ly/plotly-latest.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/numeric/1.2.6/numeric.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.0/papaparse.min.js"></script>
+    <style>
+        body { 
+            font-family: 'Times New Roman', Times, serif; 
+            font-size: 14pt; 
+            font-weight: bold; 
+            margin: 20px; 
+        }
+        .panel { 
+            background: #f8f9fa; 
+            padding: 20px; 
+            border-radius: 8px; 
+            margin-bottom: 20px; 
+        }
+        table { 
+            width: 100%; 
+            border-collapse: collapse; 
+            margin-top: 10px; 
+            font-family: 'Times New Roman', Times, serif;
+            font-size: 14pt;
+            font-weight: bold;
+        }
+        th, td { 
+            border: 1px solid #000; 
+            padding: 8px; 
+            text-align: center; 
+            font-weight: bold;
+        }
+        button { 
+            margin: 5px; 
+            padding: 8px 15px; 
+            cursor: pointer; 
+            font-family: 'Times New Roman', Times, serif;
+            font-size: 14pt;
+            font-weight: bold;
+        }
+        input[type="file"] { display: none; }
+        .file-upload-label {
+            padding: 8px 15px;
+            background: #4285f4;
+            color: white;
+            border-radius: 5px;
+            cursor: pointer;
+            font-family: 'Times New Roman', Times, serif;
+            font-size: 14pt;
+            font-weight: bold;
+        }
+        #kinetics-plot, #contour-plot, #fineman-ross-plot, #kelen-tudos-plot {
+            width: 100%; 
+            height: 400px; 
+            margin-top: 20px;
+        }
+    </style>
+</head>
+<body>
+
+<div class="panel">
+    <h2>Copolymer Analysis Tool</h2>
+    
+    <label for="csv-upload" class="file-upload-label">Upload CSV File</label>
+    <input type="file" id="csv-upload" accept=".csv">
+    
+    <button onclick="generateSyntheticData()">Generate Synthetic Data</button>
+    <button onclick="estimateRR()">Estimate r₁ and r₂ (Mayo-Lewis)</button>
+    <button onclick="runSimulation()">Run Simulation</button>
+    <button onclick="analyzeData()">Analyze All Methods</button>
+    
+    <table id="data-table">
+        <thead><tr><th>f₁ (Feed)</th><th>F₁_exp (Copolymer)</th><th>Delete</th></tr></thead>
+        <tbody></tbody>
+    </table>
+</div>
+
+<div class="panel">
+    <h3>Estimation Results (Mayo-Lewis)</h3>
+    <p>r₁ = <span id="r1-estimate">-</span></p>
+    <p>r₂ = <span id="r2-estimate">-</span></p>
+</div>
+
+<div class="panel">
+    <h3>Fineman-Ross Results</h3>
+    <p>r₁ = <span id="fr-r1">-</span></p>
+    <p>r₂ = <span id="fr-r2">-</span></p>
+</div>
+
+<div class="panel">
+    <h3>Kelen-Tüdös Results</h3>
+    <p>r₁ = <span id="kt-r1">-</span></p>
+    <p>r₂ = <span id="kt-r2">-</span></p>
+    <p>α = <span id="kt-alpha">-</span></p>
+</div>
+
+<div id="contour-plot"></div>
+<div id="kinetics-plot"></div>
+<div id="fineman-ross-plot"></div>
+<div id="kelen-tudos-plot"></div>
+
+<script>
+    let experimentalData = [];
+    let lastEstimatedR1 = 0.46;
+    let lastEstimatedR2 = 0.52;
+
+    // CSV Upload
+    document.getElementById('csv-upload').addEventListener('change', function(e) {
+        const file = e.target.files[0];
+        Papa.parse(file, {
+            header: true,
+            complete: function(results) {
+                experimentalData = results.data.map(row => ({
+                    f1: parseFloat(row.f1),
+                    F1_exp: parseFloat(row.F1_exp)
+                }));
+                updateDataTable();
+            },
+            error: function(err) {
+                alert("CSV reading error: " + err.message);
+            }
+        });
+    });
+
+    // Mayo-Lewis Equation
+    function mayoLewis(r1, r2, f1) {
+        const f2 = 1 - f1;
+        return (r1 * f1**2 + f1*f2) / (r1*f1**2 + 2*f1*f2 + r2*f2**2);
+    }
+
+    // Generate Synthetic Data
+    function generateSyntheticData() {
+        const r1_true = 0.46, r2_true = 0.52;
+        const f1_values = [0.1, 0.3, 0.5, 0.7, 0.9];
+        const noise_std = 0.015;
+
+        experimentalData = f1_values.map(f1 => {
+            const F1_theo = mayoLewis(r1_true, r2_true, f1);
+            const F1_exp = F1_theo + (Math.random() * 2 - 1) * noise_std;
+            return { 
+                f1: parseFloat(f1.toFixed(3)), 
+                F1_exp: parseFloat(Math.max(0, Math.min(1, F1_exp)).toFixed(3)) 
+            };
+        });
+        updateDataTable();
+    }
+
+    // Update Table
+    function updateDataTable() {
+        const tbody = document.querySelector("#data-table tbody");
+        tbody.innerHTML = "";
+        experimentalData.forEach((data, index) => {
+            const row = document.createElement("tr");
+            row.innerHTML = `
+                <td><input type="number" step="0.01" value="${data.f1}" onchange="updateData(${index}, 'f1', this.value)"></td>
+                <td><input type="number" step="0.01" value="${data.F1_exp}" onchange="updateData(${index}, 'F1_exp', this.value)"></td>
+                <td><button onclick="removeDataPoint(${index})">Delete</button></td>
+            `;
+            tbody.appendChild(row);
+        });
+    }
+
+    function updateData(index, key, value) {
+        experimentalData[index][key] = parseFloat(value);
+    }
+
+    function removeDataPoint(index) {
+        experimentalData.splice(index, 1);
+        updateDataTable();
+    }
+
+    // Levenberg-Marquardt Optimization (Mayo-Lewis)
+    function estimateRR() {
+        if (experimentalData.length < 2) {
+            alert("At least 2 data points are required!");
+            return;
+        }
+
+        let r1 = 1.0, r2 = 1.0;
+        const lambda = 0.001;
+        const maxIter = 100;
+        const tol = 1e-6;
+
+        for (let iter = 0; iter < maxIter; iter++) {
+            const J = [], residuals = [];
+            experimentalData.forEach(data => {
+                const F1_pred = mayoLewis(r1, r2, data.f1);
+                residuals.push(data.F1_exp - F1_pred);
+                
+                const h = 1e-6;
+                J.push([
+                    (mayoLewis(r1 + h, r2, data.f1) - F1_pred) / h,
+                    (mayoLewis(r1, r2 + h, data.f1) - F1_pred) / h
+                ]);
+            });
+
+            const JT = numeric.transpose(J);
+            const JTJ = numeric.dot(JT, J);
+            const JTr = numeric.dot(JT, residuals);
+
+            for (let i = 0; i < 2; i++) JTJ[i][i] *= (1 + lambda);
+
+            try {
+                const delta = numeric.solve(JTJ, JTr);
+                r1 += delta[0];
+                r2 += delta[1];
+
+                if (Math.sqrt(delta[0]**2 + delta[1]**2) < tol) break;
+            } catch (e) {
+                alert("Matrix could not be solved! Change initial values or check data.");
+                return;
+            }
+        }
+
+        lastEstimatedR1 = r1;
+        lastEstimatedR2 = r2;
+
+        document.getElementById("r1-estimate").textContent = r1.toFixed(4);
+        document.getElementById("r2-estimate").textContent = r2.toFixed(4);
+        plotContour(r1, r2);
+    }
+
+    // Error Surface Plot with axis styling and annotations on top
+    function plotContour(r1_est, r2_est) {
+        const r1_range = numeric.linspace(0.1, 2.0, 50);
+        const r2_range = numeric.linspace(0.1, 2.0, 50);
+
+        const Z = [];
+        for (let i = 0; i < r1_range.length; i++) {
+            const row = [];
+            for (let j = 0; j < r2_range.length; j++) {
+                const errorSum = experimentalData.reduce((sum, data) => {
+                    const F1_pred = mayoLewis(r1_range[i], r2_range[j], data.f1);
+                    return sum + (data.F1_exp - F1_pred) ** 2;
+                }, 0);
+                row.push(errorSum);
+            }
+            Z.push(row);
+        }
+
+        Plotly.newPlot('contour-plot', [
+            {
+                z: Z,
+                x: r1_range,
+                y: r2_range,
+                type: 'contour',
+                colorscale: 'Viridis',
+                contours: { coloring: 'heatmap' },
+                name: 'Error Surface'
+            },
+            {
+                x: [0.46], y: [0.52],
+                mode: 'markers',
+                marker: { color: 'red', size: 12, symbol: 'star' },
+                name: 'True Values'
+            },
+            {
+                x: [r1_est], y: [r2_est],
+                mode: 'markers',
+                marker: { color: 'white', size: 12, symbol: 'x', line: { color: 'black', width: 2 } },
+                name: 'Estimated'
+            }
+        ], {
+            title: {
+                text: 'Error Surface and Estimation Results',
+                font: { family: 'Times New Roman, serif', size: 18, color: '#000', weight: 'bold' }
+            },
+            xaxis: { 
+                title: { text: 'r₁', font: { family: 'Times New Roman, serif', size: 14, color: '#000', weight: 'bold' } },
+                tickfont: { family: 'Times New Roman, serif', size: 14, color: '#000' },
+                showline: true,
+                linewidth: 2,
+                linecolor: 'black',
+                mirror: true
+            },
+            yaxis: { 
+                title: { text: 'r₂', font: { family: 'Times New Roman, serif', size: 14, color: '#000', weight: 'bold' } },
+                tickfont: { family: 'Times New Roman, serif', size: 14, color: '#000' },
+                showline: true,
+                linewidth: 2,
+                linecolor: 'black',
+                mirror: true
+            },
+            annotations: [
+                {
+                    xref: 'paper',
+                    yref: 'paper',
+                    x: 0.15,
+                    y: 1.08,
+                    text: '<b>True Values</b>',
+                    showarrow: false,
+                    font: { family: 'Times New Roman, serif', size: 14, color: 'red', weight: 'bold' }
+                },
+                {
+                    xref: 'paper',
+                    yref: 'paper',
+                    x: 0.65,
+                    y: 1.08,
+                    text: '<b>Estimated</b>',
+                    showarrow: false,
+                    font: { family: 'Times New Roman, serif', size: 14, color: 'black', weight: 'bold' }
+                }
+            ]
+        });
+    }
+
+    // Runge-Kutta 4th Order ODE Solver
+    function rungeKutta4(f, t0, y0, h, n) {
+        let t = t0;
+        let y = y0.slice();
+        const ts = [t];
+        const ys = [y.slice()];
+
+        for (let i = 0; i < n; i++) {
+            const k1 = f(t, y);
+            const k2 = f(t + h/2, y.map((yi, idx) => yi + h*k1[idx]/2));
+            const k3 = f(t + h/2, y.map((yi, idx) => yi + h*k2[idx]/2));
+            const k4 = f(t + h, y.map((yi, idx) => yi + h*k3[idx]));
+
+            y = y.map((yi, idx) => yi + (h/6)*(k1[idx] + 2*k2[idx] + 2*k3[idx] + k4[idx]));
+            t += h;
+            ts.push(t);
+            ys.push(y.slice());
+        }
+        return { ts, ys };
+    }
+
+    // ODE System: Monomer concentration changes
+    function odes(t, y) {
+        const f1 = y[0];
+        const f2 = y[1];
+        const df1dt = - (lastEstimatedR1 * f1 * f1 + f1 * f2);
+        const df2dt = - (f1 * f2 + lastEstimatedR2 * f2 * f2);
+        return [df1dt, df2dt];
+    }
+
+    // Run simulation and plot kinetics
+    function runSimulation() {
+        const t0 = 0;
+        const y0 = [0.5, 0.5]; // Initial concentrations
+        const h = 0.05;
+        const n = 200; // Number of steps
+
+        const result = rungeKutta4(odes, t0, y0, h, n);
+        const t = result.ts;
+        const f1 = result.ys.map(v => v[0]);
+        const f2 = result.ys.map(v => v[1]);
+
+        const trace1 = {
+            x: t,
+            y: f1,
+            mode: 'lines',
+            name: 'Monomer 1 (f₁)',
+            line: { width: 3 }
+        };
+        const trace2 = {
+            x: t,
+            y: f2,
+            mode: 'lines',
+            name: 'Monomer 2 (f₂)',
+            line: { width: 3 }
+        };
+
+        const layout = {
+            title: {
+                text: 'Monomer Concentration Changes Over Time (Runge-Kutta)',
+                font: { family: 'Times New Roman, serif', size: 18, color: '#000', weight: 'bold' }
+            },
+            xaxis: { 
+                title: { text: 'Time', font: { family: 'Times New Roman, serif', size: 14, color: '#000', weight: 'bold' } },
+                tickfont: { family: 'Times New Roman, serif', size: 14, color: '#000' },
+                showline: true,
+                linewidth: 2,
+                linecolor: 'black',
+                mirror: true
+            },
+            yaxis: { 
+                title: { text: 'Concentration', font: { family: 'Times New Roman, serif', size: 14, color: '#000', weight: 'bold' } },
+                tickfont: { family: 'Times New Roman, serif', size: 14, color: '#000' },
+                showline: true,
+                linewidth: 2,
+                linecolor: 'black',
+                mirror: true
+            }
+        };
+
+        Plotly.newPlot('kinetics-plot', [trace1, trace2], layout);
+    }
+
+    // --- Fineman-Ross and Kelen-Tüdös Methods ---
+
+    function calculateFinemanRoss(experimentalData) {
+        const frData = experimentalData.map(data => {
+            const f = data.f1;
+            const F = data.F1_exp;
+            const G = (f * (F - 1)) / F;
+            const H = (f * f) / F;
+            return { G, H };
+        });
+
+        const { slope, intercept } = linearRegression(
+            frData.map(d => d.H),
+            frData.map(d => d.G)
+        );
+
+        return {
+            data: frData,
+            r1: slope,
+            r2: -intercept
+        };
+    }
+
+    function calculateKelenTudos(experimentalData) {
+        const frData = experimentalData.map(data => {
+            const f = data.f1;
+            const F = data.F1_exp;
+            const G = (f * (F - 1)) / F;
+            const H = (f * f) / F;
+            return { G, H };
+        });
+
+        const Hvalues = frData.map(d => d.H);
+        const alpha = Math.sqrt(Math.min(...Hvalues) * Math.max(...Hvalues));
+
+        const ktData = frData.map(d => {
+            const xi = d.H / (alpha + d.H);
+            const eta = d.G / (alpha + d.H);
+            return { xi, eta };
+        });
+
+        const { slope, intercept } = linearRegression(
+            ktData.map(d => d.xi),
+            ktData.map(d => d.eta)
+        );
+
+        return {
+            data: ktData,
+            r1: slope + intercept,
+            r2: -intercept * alpha,
+            alpha: alpha
+        };
+    }
+
+    function linearRegression(x, y) {
+        const n = x.length;
+        let sumX = 0, sumY = 0, sumXY = 0, sumX2 = 0;
+        for (let i = 0; i < n; i++) {
+            sumX += x[i];
+            sumY += y[i];
+            sumXY += x[i] * y[i];
+            sumX2 += x[i] * x[i];
+        }
+        const slope = (n * sumXY - sumX * sumY) / (n * sumX2 - sumX * sumX);
+        const intercept = (sumY - slope * sumX) / n;
+        return { slope, intercept };
+    }
+
+    function plotFinemanRoss(frResult) {
+        const trace = {
+            x: frResult.data.map(d => d.H),
+            y: frResult.data.map(d => d.G),
+            mode: 'markers+lines',
+            type: 'scatter',
+            name: 'Fineman-Ross Plot',
+            line: { width: 3 }
+        };
+
+        const layout = {
+            title: {
+                text: 'Fineman-Ross Plot',
+                font: { family: 'Times New Roman, serif', size: 18, weight: 'bold' }
+            },
+            xaxis: { 
+                title: { text: 'H = f²/F', font: { family: 'Times New Roman, serif', size: 14, color: '#000', weight: 'bold' } },
+                tickfont: { family: 'Times New Roman, serif', size: 14, color: '#000' },
+                showline: true,
+                linewidth: 2,
+                linecolor: 'black',
+                mirror: true
+            },
+            yaxis: { 
+                title: { text: 'G = f(F-1)/F', font: { family: 'Times New Roman, serif', size: 14, color: '#000', weight: 'bold' } },
+                tickfont: { family: 'Times New Roman, serif', size: 14, color: '#000' },
+                showline: true,
+                linewidth: 2,
+                linecolor: 'black',
+                mirror: true
+            },
+            annotations: [{
+                x: 0.1,
+                y: 0.9,
+                xref: 'paper',
+                yref: 'paper',
+                text: `<b>r₁ = ${frResult.r1.toFixed(4)}<br>r₂ = ${frResult.r2.toFixed(4)}</b>`,
+                showarrow: false,
+                font: { family: 'Times New Roman, serif', size: 14, weight: 'bold' }
+            }]
+        };
+
+        Plotly.newPlot('fineman-ross-plot', [trace], layout);
+        document.getElementById("fr-r1").textContent = frResult.r1.toFixed(4);
+        document.getElementById("fr-r2").textContent = frResult.r2.toFixed(4);
+    }
+
+    function plotKelenTudos(ktResult) {
+        const trace = {
+            x: ktResult.data.map(d => d.xi),
+            y: ktResult.data.map(d => d.eta),
+            mode: 'markers+lines',
+            type: 'scatter',
+            name: 'Kelen-Tüdös Plot',
+            line: { width: 3 }
+        };
+
+        const layout = {
+            title: {
+                text: 'Kelen-Tüdös Plot',
+                font: { family: 'Times New Roman, serif', size: 18, weight: 'bold' }
+            },
+            xaxis: { 
+                title: { text: 'ξ = H/(α + H)', font: { family: 'Times New Roman, serif', size: 14, color: '#000', weight: 'bold' } },
+                tickfont: { family: 'Times New Roman, serif', size: 14, color: '#000' },
+                showline: true,
+                linewidth: 2,
+                linecolor: 'black',
+                mirror: true
+            },
+            yaxis: { 
+                title: { text: 'η = G/(α + H)', font: { family: 'Times New Roman, serif', size: 14, color: '#000', weight: 'bold' } },
+                tickfont: { family: 'Times New Roman, serif', size: 14, color: '#000' },
+                showline: true,
+                linewidth: 2,
+                linecolor: 'black',
+                mirror: true
+            },
+            annotations: [{
+                x: 0.1,
+                y: 0.9,
+                xref: 'paper',
+                yref: 'paper',
+                text: `<b>r₁ = ${ktResult.r1.toFixed(4)}<br>r₂ = ${ktResult.r2.toFixed(4)}<br>α = ${ktResult.alpha.toFixed(4)}</b>`,
+                showarrow: false,
+                font: { family: 'Times New Roman, serif', size: 14, weight: 'bold' }
+            }]
+        };
+
+        Plotly.newPlot('kelen-tudos-plot', [trace], layout);
+        document.getElementById("kt-r1").textContent = ktResult.r1.toFixed(4);
+        document.getElementById("kt-r2").textContent = ktResult.r2.toFixed(4);
+        document.getElementById("kt-alpha").textContent = ktResult.alpha.toFixed(4);
+    }
+
+    function analyzeData() {
+        estimateRR();
+        const frResult = calculateFinemanRoss(experimentalData);
+        plotFinemanRoss(frResult);
+        const ktResult = calculateKelenTudos(experimentalData);
+        plotKelenTudos(ktResult);
+    }
+
+    // Generate synthetic data on page load
+    window.onload = () => {
+        generateSyntheticData();
+    };
+</script>
+
+</body>
+</html>
